@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vite HTML Server</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="canvas" width="640" height="480"></canvas>
+
+    <script>
+      async function webgpu() {
+        if(!navigator.gpu) {
+          console.error("WebGPU is not supported on this browser.");
+          return;
+        }
+
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) {
+          console.error("Failed to get GPU adapter.");
+          return;
+        }
+
+        // 在获取适配器后，应该尽快请求设备，以确保适配器不会被其他应用占用
+        // 适配器好比类，设备好比实例
+        // 规范中列举了一个适配器失效的实例：拔掉笔记本电脑的电源适配器可能导致适配器失效。当笔记本电脑切换至电池模式时，操作系统可能启动节能措施，从而使某些GPU功能失效。
+
+        // 通常，在请求设备时，我们需要制定一组特性，以获得一个匹配的设备。类似于向构造函数提供参数。
+        const device = await adapter.requestDevice();
+        if (!device) {
+          console.error("Failed to get GPU device.");
+          return;
+        }
+
+        // 获取canvas元素并创建WebGPU上下文
+        const canvas = document.getElementById("canvas");
+        const context = canvas.getContext("webgpu");
+
+        if (!context) {
+          console.error("Failed to get WebGPU context.");
+          return;
+        }
+
+        // 配置WebGPU上下文
+        const canvasConfig = {
+          device: device,
+          // 颜色格式必须与适配器支持的格式兼容，否则可能会导致渲染问题或性能下降
+          format: navigator.gpu.getPreferredCanvasFormat(),
+          // usage属性指定了GPUTexture的使用方式。设置为GPUTextureUsage.RENDER_ATTACHMENT表示这个纹理将被用作渲染目标，这对于大多数WebGPU应用来说是必需的，因为我们通常需要将渲染结果输出到屏幕上。
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          // alphaMode属性指定了如何处理canvas的alpha通道。设置为"opaque"表示canvas不使用alpha通道，这可以提高性能，因为GPU不需要处理透明度计算。如果你的应用不需要透明背景，建议将alphaMode设置为"opaque"以获得更好的性能。
+          alphaMode: "opaque",
+        }
+
+        context.configure(canvasConfig);
+
+        let colorTexture = context.getCurrentTexture();
+        let colorTextureView = colorTexture.createView();
+        let colorAttachment = {
+          view: colorTextureView,
+          // 用于清除缓冲区的颜色
+          clearValue: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+          loadOp: "clear", // 加载颜色附件时的操作，"clear"表示在渲染开始前清除颜色附件，"load"表示保留颜色附件的内容。
+          storeOp: "store", // 保存像素时执行的操作。"store"表示在渲染结束后将颜色附件的内容保存在内存中，以便后续使用。"discard"表示在渲染结束后丢弃颜色附件的内容，这可以节省内存和提高性能，但如果你需要在后续渲染中使用颜色附件的内容，应该使用"store"。
+        };
+
+        // renderPassDescriptor定义了渲染通道的配置，包括颜色附件、深度附件和模板附件等。每个附件都包含了视图、清除值、加载操作和存储操作等信息。在这个示例中，我们只定义了一个颜色附件，指定了清除颜色为红色，并设置了加载操作为"clear"和存储操作为"store"。
+        const renderPassDescriptor = {
+          colorAttachments: [colorAttachment],
+        };
+
+
+        let commandEncoder = device.createCommandEncoder();
+        let passEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
+        passEncoder.setViewport(0, 0, canvas.width, canvas.height, 0, 1);
+        passEncoder.end();
+
+        device.queue.submit([commandEncoder.finish()]);
+      }
+
+      webgpu();
+    </script>
+  </body>
+</html>

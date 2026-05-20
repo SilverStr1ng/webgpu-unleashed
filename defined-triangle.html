@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vite HTML Server</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="canvas" width="640" height="480"></canvas>
+
+    <script id="shader" type="wgsl">
+      struct VertexOutput {
+        @builtin(position) clip_position: vec4<f32>,
+      };
+
+      @vertex
+      fn vs_main(
+        @location(0) inPos: vec3<f32>,
+      ) -> VertexOutput {
+        var out: VertexOutput;
+        out.clip_position = vec4<f32>(inPos, 1.0);
+          return out;
+      }
+
+      @fragment
+      fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+        return vec4<f32>(0.3, 0.2, 0.1, 1.0);
+      }
+    </script>
+
+    <script>
+      async function webgpu() {
+        if(!navigator.gpu) {
+          console.error("WebGPU is not supported on this browser.");
+          return;
+        }
+
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) {
+          console.error("Failed to get GPU adapter.");
+          return;
+        }
+
+        // 在获取适配器后，应该尽快请求设备，以确保适配器不会被其他应用占用
+        // 适配器好比类，设备好比实例
+        // 规范中列举了一个适配器失效的实例：拔掉笔记本电脑的电源适配器可能导致适配器失效。当笔记本电脑切换至电池模式时，操作系统可能启动节能措施，从而使某些GPU功能失效。
+
+        // 通常，在请求设备时，我们需要制定一组特性，以获得一个匹配的设备。类似于向构造函数提供参数。
+        const device = await adapter.requestDevice();
+        if (!device) {
+          console.error("Failed to get GPU device.");
+          return;
+        }
+
+        // 获取canvas元素并创建WebGPU上下文
+        const canvas = document.getElementById("canvas");
+        const context = canvas.getContext("webgpu");
+
+        if (!context) {
+          console.error("Failed to get WebGPU context.");
+          return;
+        }
+
+        // 配置WebGPU上下文
+        const canvasConfig = {
+          device: device,
+          // 颜色格式必须与适配器支持的格式兼容，否则可能会导致渲染问题或性能下降
+          format: navigator.gpu.getPreferredCanvasFormat(),
+          // usage属性指定了GPUTexture的使用方式。设置为GPUTextureUsage.RENDER_ATTACHMENT表示这个纹理将被用作渲染目标，这对于大多数WebGPU应用来说是必需的，因为我们通常需要将渲染结果输出到屏幕上。
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          // alphaMode属性指定了如何处理canvas的alpha通道。设置为"opaque"表示canvas不使用alpha通道，这可以提高性能，因为GPU不需要处理透明度计算。如果你的应用不需要透明背景，建议将alphaMode设置为"opaque"以获得更好的性能。
+          alphaMode: "opaque",
+        }
+
+        context.configure(canvasConfig);
+
+        let colorTexture = context.getCurrentTexture();
+        let colorTextureView = colorTexture.createView();
+        let colorAttachment = {
+          view: colorTextureView,
+          // 用于清除缓冲区的颜色
+          clearValue: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+          loadOp: "clear", // 加载颜色附件时的操作，"clear"表示在渲染开始前清除颜色附件，"load"表示保留颜色附件的内容。
+          storeOp: "store", // 保存像素时执行的操作。"store"表示在渲染结束后将颜色附件的内容保存在内存中，以便后续使用。"discard"表示在渲染结束后丢弃颜色附件的内容，这可以节省内存和提高性能，但如果你需要在后续渲染中使用颜色附件的内容，应该使用"store"。
+        };
+
+        // renderPassDescriptor定义了渲染通道的配置，包括颜色附件、深度附件和模板附件等。每个附件都包含了视图、清除值、加载操作和存储操作等信息。在这个示例中，我们只定义了一个颜色附件，指定了清除颜色为红色，并设置了加载操作为"clear"和存储操作为"store"。
+        const renderPassDescriptor = {
+          colorAttachments: [colorAttachment],
+        };
+
+        // 获取着色器代码并通过向设备输入着色器描述符来创建着色器模块。着色器模块是GPU上可执行的代码，包含了顶点着色器和片段着色器等程序。通过创建着色器模块，我们可以在后续的渲染过程中使用这些着色器来处理顶点数据和像素数据，实现各种视觉效果。
+        let code = document.getElementById("shader").textContent;
+        const shaderDesc = {code: code}
+        let shaderModule = device.createShaderModule(shaderDesc);
+
+        // 定义管线布局
+        // 管线布局描述了着色器资源的绑定方式，包括uniform缓冲区、采样器和纹理等。通过定义管线布局，我们可以告诉GPU如何将这些资源绑定到着色器中，以便在渲染过程中正确地访问和使用它们。
+        // 在当前的示例中，我们根本没有提供任何常量。因此，我们的管道布局是空的。
+        const pipelineLayout = device.createPipelineLayout({bindGroupLayouts: []});
+        
+        // 我们管线配置的下一步是指定输出像素格式。在本例中，我们将使用bgra8unorm格式。该格式定义了渲染目标的填充方式。具体来说，bgra8unorm的含义是：
+        // b：蓝色通道，8位无符号整数
+        // g：绿色通道，8位无符号整数
+        // r：红色通道，8位无符号整数
+        // a：alpha通道，8位无符号整数
+        // unorm：表示每个颜色通道的值在0到1之间，并且在GPU内部被存储为无符号整数。这个格式非常常见，适用于大多数渲染目标，因为它提供了良好的性能和兼容性。
+        const colorState = {
+          format: 'bgra8unorm',
+        }
+
+        // positionDesc定义了顶点输入的格式和布局
+        const positionDesc = {
+          shaderLocation: 0, // 这个位置必须与顶点着色器中定义的位置相匹配。在我们的顶点着色器中，输入变量inPos被标记为@location(0)，因此我们在这里也使用shaderLocation: 0来确保它们对应。
+          offset: 0, // 这个偏移量表示从每个顶点数据
+          // 开始读取位置数据的字节数。在这个示例中，我们的顶点数据是紧密排列的，因此偏移量为0，表示从每个顶点数据的开始位置读取位置数据。
+          format: 'float32x3', // 这个格式表示每个顶点位置由三个32位浮点数组成，分别对应x、y和z坐标。
+        }
+
+        const positionBufferLayoutDesc = {
+          attributes: [positionDesc],
+          arrayStride: 4 * 3, // 每个顶点数据占用的字节数
+          stepMode: 'vertex', // 这个步进模式表示每个顶点数据对应一个顶点输入。在渲染过程中，GPU将根据这个布局从顶点缓冲区中读取位置数据，并将其传递给顶点着色器的输入变量inPos。
+        }
+
+        const positions = new Float32Array([
+          0.0, 0.5, 0.0, // 顶点1位置
+          -0.5, -0.5, 0.0, // 顶点2位置
+          0.5, -0.5, 0.0, // 顶点3位置
+        ]);
+
+        // 目前，我们创建的数据仍然在CPU内存中，如果要使用GPU来处理这些数据，我们需要将它们上传到GPU内存中。这通常通过创建一个GPUBuffer并将数据复制到该缓冲区来实现。以下是一个示例，展示了如何创建一个GPUBuffer并将顶点数据上传到GPU：
+        const positionBufferDesc = {
+          size: positions.byteLength, // 缓冲区的大小，单位为字节。我们使用positions.byteLength来计算顶点数据的总字节数。
+          usage: GPUBufferUsage.VERTEX,
+          mappedAtCreation: true, // 这个标志表示在创建缓冲区时立即映射它，以便我们可以直接访问它的内存并将数据写入其中。
+        }
+
+        const positionBuffer = device.createBuffer(positionBufferDesc);
+        const writeArray = new Float32Array(positionBuffer.getMappedRange());
+        writeArray.set(positions);
+        positionBuffer.unmap(); // 在将数据写入缓冲区后，我们需要调用unmap()方法来解除映射，这样GPU就可以访问缓冲区中的数据了
+
+
+        // 创建渲染管线描述
+        const pipelineDesc = {
+          layout: pipelineLayout,
+          vertex: {
+            module: shaderModule,
+            entryPoint: "vs_main",
+            buffers: [positionBufferLayoutDesc], // 在这个示例中，我们定义了一个顶点缓冲区，用于存储顶点位置数据。
+          },
+          fragment: {
+            module: shaderModule,
+            entryPoint: "fs_main",
+            targets: [colorState],
+          },
+          primitive: {
+            topology: "triangle-list",
+            frontFace: "ccw", // 定义前面朝向为逆时针（counter-clockwise）。这意味着在渲染过程中，如果一个三角形的顶点按照逆时针顺序排列，那么它将被视为面向前方的三角形。相反，如果顶点按照顺时针顺序排列，那么它将被视为面向后方的三角形。
+            cullMode: "back",
+          },
+        };
+
+        const pipeline = device.createRenderPipeline(pipelineDesc);
+
+
+        let commandEncoder = device.createCommandEncoder();
+        let passEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
+        passEncoder.setViewport(0, 0, canvas.width, canvas.height, 0, 1);
+        passEncoder.setPipeline(pipeline);
+        passEncoder.setVertexBuffer(0, positionBuffer);
+        passEncoder.draw(3, 1);
+        passEncoder.end();
+
+        device.queue.submit([commandEncoder.finish()]);
+      }
+
+      webgpu();
+    </script>
+  </body>
+</html>
